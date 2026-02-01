@@ -1,0 +1,34 @@
+{
+  "name": "claw-failover",
+  "version": "0.1.0",
+  "description": "OpenClaw failover daemon with credential sync, health monitoring, and automatic gateway migration",
+  "main": "scripts/claw-failover.js",
+  "bin": {
+    "claw-failover": "./scripts/claw-failover.js",
+    "claw-credential-sync": "./scripts/credential-sync.js",
+    "claw-session-migrate": "./scripts/session-migrate.js"
+  },
+  "scripts": {
+    "start": "node scripts/claw-failover.js",
+    "sync": "node scripts/credential-sync.js",
+    "migrate": "node scripts/session-migrate.js",
+    "install-service": "bash scripts/install.sh"
+  },
+  "keywords": [
+    "openclaw",
+    "failover",
+    "high-availability",
+    "credential-sync",
+    "gateway"
+  ],
+  "author": "Sobral RememBR",
+  "license": "MIT",
+  "engines": {
+    "node": ">=22.12.0"
+  },
+  "dependencies": {
+    "bonjour-service": "^1.2.1",
+    "ws": "^8.16.0"
+  },
+  "devDependencies": {}
+}
