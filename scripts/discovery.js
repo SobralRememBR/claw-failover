@@ -13,8 +13,8 @@ const DEFAULT_PORT = 18789;
 const DISCOVERY_TIMEOUT_MS = 5000;
 const BONJOUR_TIMEOUT_MS = 3000;
 
-// OpenClaw advertises as _openclaw._tcp
-const SERVICE_TYPE = 'openclaw';
+// OpenClaw advertises as _openclaw-gw._tcp (per docs.openclaw.ai/gateway/bonjour)
+const SERVICE_TYPE = 'openclaw-gw';
 
 class GatewayDiscovery {
   constructor(store = new CredentialStore()) {
