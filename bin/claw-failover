@@ -1,0 +1,284 @@
+#!/usr/bin/env node
+/**
+ * claw-failover CLI
+ * Unified command-line interface for OpenClaw failover management
+ */
+
+const path = require('path');
+const fs = require('fs');
+const os = require('os');
+
+const VERSION = require('../package.json').version;
+
+const COMMANDS = {
+  start: {
+    description: 'Start the failover daemon',
+    handler: () => require('../scripts/claw-failover')
+  },
+  discover: {
+    description: 'Discover gateways on the network',
+    subcommands: ['find', 'scan', 'watch'],
+    handler: (args) => {
+      const { GatewayDiscovery } = require('../scripts/discovery');
+      const discovery = new GatewayDiscovery();
+      const sub = args[0] || 'find';
+      
+      switch (sub) {
+        case 'find':
+          discovery.findPrimary().then(result => {
+            if (result) {
+              console.log('Found gateway:', JSON.stringify(result, null, 2));
+            } else {
+              console.log('No gateway found');
+            }
+            process.exit(0);
+          });
+          break;
+        case 'scan':
+          console.log('Scanning network for 5 seconds...');
+          discovery.discoverAll(5000).then(services => {
+            console.log(`Found ${services.length} gateway(s):`);
+            services.forEach(s => {
+              console.log(`  ${s.id}: ${s.host}:${s.port} (${s.ip})`);
+            });
+            process.exit(0);
+          });
+          break;
+        case 'watch':
+          console.log('Watching for gateways (Ctrl+C to stop)...');
+          discovery.startContinuousDiscovery((event) => {
+            console.log(`${event.event.toUpperCase()}: ${event.id} at ${event.host}:${event.port}`);
+          });
+          break;
+      }
+    }
+  },
+  health: {
+    description: 'Check gateway health',
+    handler: (args) => {
+      const { HealthChecker } = require('../scripts/health-check');
+      const gateway = {
+        host: args[0] || 'Elis-Mac-mini.local',
+        ip: args[1] || null,
+        port: parseInt(args[2]) || 18789
+      };
+      const checker = new HealthChecker(gateway);
+      
+      if (args.includes('--watch')) {
+        console.log('Watching health (Ctrl+C to stop)...\n');
+        setInterval(async () => {
+          const result = await checker.check();
+          console.log(`Score: ${result.windowScore}/${result.threshold} | Failover: ${result.shouldFailover}`);
+        }, 5000);
+      } else {
+        checker.check().then(result => {
+          console.log(JSON.stringify(result, null, 2));
+          process.exit(result.shouldFailover ? 1 : 0);
+        });
+      }
+    }
+  },
+  advertise: {
+    description: 'Advertise as a gateway (for testing)',
+    handler: (args) => {
+      const { ServiceAdvertiser } = require('../lib/advertise');
+      const advertiser = new ServiceAdvertiser({
+        name: args[0],
+        port: parseInt(args[1]) || 18789,
+        txt: { role: args[2] || 'gateway' }
+      });
+      advertiser.start();
+      console.log('Advertising (Ctrl+C to stop)...');
+      console.log('Info:', JSON.stringify(advertiser.getInfo(), null, 2));
+      process.on('SIGINT', () => { advertiser.stop(); process.exit(0); });
+    }
+  },
+  migrate: {
+    description: 'Session migration tools',
+    subcommands: ['status', 'export', 'import', 'transfer', 'pull'],
+    handler: (args) => {
+      const { SessionMigration } = require('../scripts/session-migrate');
+      const { CredentialStore } = require('../lib/store');
+      const migration = new SessionMigration();
+      const sub = args[0] || 'status';
+      
+      switch (sub) {
+        case 'status':
+          const info = migration.getExportInfo();
+          console.log(info ? JSON.stringify(info, null, 2) : 'No export found');
+          break;
+        case 'export':
+          migration.exportState().then(() => process.exit(0));
+          break;
+        case 'import':
+          migration.importState(args[1]).then(() => process.exit(0));
+          break;
+        case 'transfer':
+          if (!args[1]) { console.error('Usage: migrate transfer <nodeId>'); process.exit(1); }
+          const store = new CredentialStore();
+          const node = store.getNode(args[1]);
+          if (!node) { console.error(`Node not found: ${args[1]}`); process.exit(1); }
+          migration.exportState()
+            .then(() => migration.transferTo(node))
+            .then(() => process.exit(0));
+          break;
+        case 'pull':
+          if (!args[1]) { console.error('Usage: migrate pull <nodeId>'); process.exit(1); }
+          const pullStore = new CredentialStore();
+          const pullNode = pullStore.getNode(args[1]);
+          if (!pullNode) { console.error(`Node not found: ${args[1]}`); process.exit(1); }
+          migration.pullFrom(pullNode)
+            .then(() => migration.importState())
+            .then(() => process.exit(0));
+          break;
+      }
+    }
+  },
+  sync: {
+    description: 'Credential sync tools',
+    subcommands: ['push', 'pull', 'import'],
+    handler: (args) => {
+      const { CredentialSync } = require('../scripts/credential-sync');
+      const sync = new CredentialSync();
+      const sub = args[0] || 'push';
+      
+      switch (sub) {
+        case 'push':
+          sync.syncToAll().then(() => process.exit(0));
+          break;
+        case 'pull':
+          sync.pullFromPrimary().then(() => process.exit(0));
+          break;
+        case 'import':
+          sync.importFromOpenClaw(args[1]);
+          process.exit(0);
+          break;
+      }
+    }
+  },
+  nodes: {
+    description: 'Node management',
+    subcommands: ['list', 'add', 'remove'],
+    handler: (args) => {
+      const { CredentialStore } = require('../lib/store');
+      const { PriorityManager } = require('../lib/priority');
+      const store = new CredentialStore();
+      const priority = new PriorityManager(store);
+      const sub = args[0] || 'list';
+      
+      switch (sub) {
+        case 'list':
+          const nodes = store.getNodesByPriority();
+          console.log('Configured nodes:');
+          nodes.forEach(n => {
+            console.log(`  [${n.priority}] ${n.id}: ${n.host} (${n.role})`);
+          });
+          if (nodes.length === 0) console.log('  (none)');
+          break;
+        case 'add':
+          if (args.length < 4) {
+            console.log('Usage: nodes add <id> <host> <priority> [role]');
+            process.exit(1);
+          }
+          store.setNode(args[1], {
+            host: args[2],
+            priority: parseInt(args[3]),
+            role: args[4] || 'server',
+            ip: args[5] || null
+          });
+          console.log(`Added node: ${args[1]}`);
+          break;
+        case 'remove':
+          if (!args[1]) { console.log('Usage: nodes remove <id>'); process.exit(1); }
+          delete store.data.nodes[args[1]];
+          store.save();
+          console.log(`Removed node: ${args[1]}`);
+          break;
+      }
+    }
+  },
+  store: {
+    description: 'View/edit credential store',
+    handler: () => {
+      const { CredentialStore, STORE_PATH } = require('../lib/store');
+      const store = new CredentialStore();
+      console.log(`Store path: ${STORE_PATH}`);
+      console.log(JSON.stringify(store.toJSON(), null, 2));
+    }
+  },
+  install: {
+    description: 'Install system service',
+    handler: () => {
+      const { execSync } = require('child_process');
+      execSync('bash ' + path.join(__dirname, '../scripts/install.sh'), { stdio: 'inherit' });
+    }
+  },
+  uninstall: {
+    description: 'Uninstall system service',
+    handler: () => {
+      const { execSync } = require('child_process');
+      execSync('bash ' + path.join(__dirname, '../scripts/install.sh') + ' uninstall', { stdio: 'inherit' });
+    }
+  },
+  version: {
+    description: 'Show version',
+    handler: () => console.log(`claw-failover v${VERSION}`)
+  }
+};
+
+function showHelp() {
+  console.log(`
+🦞 claw-failover v${VERSION}
+   OpenClaw failover daemon for high-availability setups
+
+Usage: claw-failover <command> [options]
+
+Commands:`);
+
+  for (const [name, cmd] of Object.entries(COMMANDS)) {
+    let line = `  ${name.padEnd(12)} ${cmd.description}`;
+    if (cmd.subcommands) {
+      line += ` [${cmd.subcommands.join('|')}]`;
+    }
+    console.log(line);
+  }
+
+  console.log(`
+Examples:
+  claw-failover start                Start failover daemon
+  claw-failover discover scan        Scan for gateways
+  claw-failover health               Check primary health
+  claw-failover migrate export       Export sessions
+  claw-failover nodes list           List configured nodes
+  claw-failover install              Install as system service
+
+Docs: https://github.com/openclaw/claw-failover
+`);
+}
+
+// Main
+const args = process.argv.slice(2);
+const command = args[0];
+
+if (!command || command === 'help' || command === '--help' || command === '-h') {
+  showHelp();
+  process.exit(0);
+}
+
+if (command === '--version' || command === '-v') {
+  console.log(VERSION);
+  process.exit(0);
+}
+
+if (!COMMANDS[command]) {
+  console.error(`Unknown command: ${command}`);
+  console.error('Run "claw-failover help" for usage');
+  process.exit(1);
+}
+
+try {
+  COMMANDS[command].handler(args.slice(1));
+} catch (err) {
+  console.error(`Error: ${err.message}`);
+  process.exit(1);
+}
